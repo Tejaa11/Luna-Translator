@@ -155,11 +155,11 @@ func (a *App) translate(w http.ResponseWriter, r *http.Request) {
 	}
 	defer releasePreAuth()
 
-	ws, err := (&websocket.Upgrader{HandshakeTimeout: 10 * time.Second}).Upgrade(w, r, nil)
-	if err != nil {
+	ws, release := a.sockets.upgrade(w, r)
+	if ws == nil {
 		return
 	}
-	defer ws.Close()
+	defer release()
 	ws.SetReadLimit(preAuthReadLimitBytes)
 	_ = ws.SetReadDeadline(time.Now().Add(preAuthReadTimeout))
 	var frame startFrame
@@ -201,6 +201,14 @@ func (a *App) translate(w http.ResponseWriter, r *http.Request) {
 		_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "session capacity"), time.Now().Add(2*time.Second))
 		return
 	}
+	a.mu.Lock()
+	a.active[frame.SessionID] = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.active, frame.SessionID)
+		a.mu.Unlock()
+	}()
 	ws.SetReadLimit(1 << 20)
 	_ = ws.SetReadDeadline(time.Now().Add(30 * time.Minute))
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
@@ -371,6 +379,7 @@ func (a *App) translate(w http.ResponseWriter, r *http.Request) {
 		return e.Type != "error" || len(failed) < len(frame.TargetLanguages)
 	}
 
+	discard := false
 	var archiveOnce sync.Once
 	var archiveError error
 	persistAudio := func() error {
@@ -394,7 +403,9 @@ func (a *App) translate(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		cancel()
-		_ = persistAudio()
+		if !discard {
+			_ = persistAudio()
+		}
 	}()
 
 	for {
@@ -414,6 +425,7 @@ func (a *App) translate(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if action.Type == "cancel" {
+					discard = true
 					return
 				}
 				if action.Type == "stop" && !stopped {

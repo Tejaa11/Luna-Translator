@@ -3,6 +3,7 @@
 package community
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -76,6 +77,8 @@ type ticket struct {
 	Expires           time.Time
 }
 type App struct {
+	sockets          socketGroup
+	active           map[string]bool
 	cfg              Config
 	mu               sync.Mutex
 	state            State
@@ -131,6 +134,13 @@ func New(cfg Config) (*App, error) {
 	if app.state.Records == nil || app.state.Shares == nil {
 		return nil, errors.New("invalid persistent state maps")
 	}
+	app.active = make(map[string]bool)
+	app.sockets.ctx, app.sockets.cancel = context.WithCancel(context.Background())
+	if app.pruneShares(time.Now()) {
+		if err := app.save(); err != nil {
+			return nil, err
+		}
+	}
 	if !cfg.Demo {
 		hotwords, err := lunapublic.ParseHotwords(cfg.LunaHotwords)
 		if err != nil {
@@ -184,7 +194,18 @@ func persistentSecret(path string) ([]byte, error) {
 	}
 	return b, closeErr
 }
+func (a *App) pruneShares(now time.Time) bool {
+	before := len(a.state.Shares)
+	for token, share := range a.state.Shares {
+		if !share.ExpiresAt.After(now) {
+			delete(a.state.Shares, token)
+		}
+	}
+	return len(a.state.Shares) != before
+}
+
 func (a *App) save() error {
+	a.pruneShares(time.Now())
 	b, err := json.Marshal(a.state)
 	if err != nil {
 		return err

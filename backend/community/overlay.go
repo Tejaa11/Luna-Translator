@@ -284,11 +284,11 @@ func (a *App) overlayStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer a.overlay.unsubscribe(sub)
 
-	ws, err := (&websocket.Upgrader{HandshakeTimeout: 10 * time.Second}).Upgrade(w, r, nil)
-	if err != nil {
+	ws, release := a.sockets.upgrade(w, r)
+	if ws == nil {
 		return
 	}
-	defer ws.Close()
+	defer release()
 
 	ws.SetReadLimit(4096)
 	_ = ws.SetReadDeadline(time.Now().Add(70 * time.Second))
